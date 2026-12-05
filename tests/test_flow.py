@@ -60,7 +60,7 @@ class Flow:
         (binary / 'gh').chmod(0o700)
         self.env = os.environ | {'PATH': str(binary) + ':' + os.environ['PATH'],
             'MOCK_GH_STATE': str(self.path), 'REPO': 'fixture/review', 'PR': '1',
-            'HEAD_SHA': HEAD, 'MAX_ROUNDS': '5', 'ACTION': 'labeled',
+            'HEAD_SHA': HEAD, 'MAX_ROUNDS': '10', 'ACTION': 'labeled',
             'GITHUB_RUN_ID': '100', 'GITHUB_RUN_ATTEMPT': '1', 'GH_TOKEN': 'local-fixture-only'}
 
     def state(self):
@@ -87,25 +87,25 @@ class WorkflowTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_five_rounds_and_sixth_refused(self):
-        for round_number in range(1, 6):
+    def test_ten_rounds_and_eleventh_refused(self):
+        for round_number in range(1, 11):
             head = hashlib.sha1(str(round_number).encode()).hexdigest()
             self.flow.update(head=head)
             result, values = self.flow.step('Count the review rounds', ACTION='opened' if round_number == 1 else 'labeled')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(values, {'run': 'true', 'round': str(round_number)})
             result, _ = self.flow.step('Post the summary', ROUND=str(round_number), HEAD_SHA=head,
-                RESULT=json.dumps({'findings': int(round_number < 5), 'summary': 'Concrete bug.' if round_number < 5 else 'No findings.'}))
+                RESULT=json.dumps({'findings': int(round_number < 10), 'summary': 'Concrete bug.' if round_number < 10 else 'No findings.'}))
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(accepted(self.flow.state(), head), round_number == 5)
+            self.assertEqual(accepted(self.flow.state(), head), round_number == 10)
             result, _ = self.flow.step('Remove the review label')
             self.assertEqual(result.returncode, 0)
             self.assertTrue(self.flow.state()['label_removed'])
         result, values = self.flow.step('Count the review rounds')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(values['run'], 'false')
-        self.assertIn('cap is 5', self.flow.state()['comments'][-1]['body'])
-        self.assertEqual(sum('<!-- claude-review head=' in x['body'] for x in self.flow.state()['comments']), 5)
+        self.assertIn('cap is 10', self.flow.state()['comments'][-1]['body'])
+        self.assertEqual(sum('<!-- claude-review head=' in x['body'] for x in self.flow.state()['comments']), 10)
 
     def test_reopen_does_not_start_second_round(self):
         self.flow.update(comments=[marker()])

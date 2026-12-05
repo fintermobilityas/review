@@ -14,6 +14,8 @@ from test_flow import Flow, ROOT, SOURCE, accepted
 OUTPUT = Path(sys.argv[1]).resolve()
 OUTPUT.mkdir(mode=0o700, parents=True, exist_ok=True)
 flow = Flow(OUTPUT / 'fixture')
+# Five model calls keep the live check short; the cap value is a parameter of the same shell blocks.
+flow.env['MAX_ROUNDS'] = '5'
 base = 'def add(a, b):\n    return a + b\n\ndef subtract(a, b):\n    return a - b\n\ndef multiply(a, b):\n    return a * b\n\ndef divide(a, b):\n    return a / b\n'
 variants = [base.replace('return a + b', 'return a - b', 1),
             base.replace('return a - b', 'return a + b', 1),
