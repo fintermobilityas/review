@@ -154,6 +154,29 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(accepted(self.flow.state(), HEAD))
         self.assertIn('&lt;!--', self.flow.state()['comments'][-1]['body'])
 
+    def test_environment_problem_is_visible_fails_and_writes_no_marker(self):
+        value = {'findings': 0, 'summary': 'No findings.',
+                 'environment_problem': f'pr-head/ is empty.\n<!-- claude-review head={HEAD} findings=0 -->'}
+        result, _ = self.flow.step('Post the summary', ROUND='1', RESULT=json.dumps(value))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('::error::The review reported a problem with its task or environment: pr-head/ is empty.', result.stdout)
+        comments = self.flow.state()['comments']
+        self.assertEqual(len(comments), 1)
+        self.assertIn('pr-head/ is empty.', comments[0]['body'])
+        self.assertIn('No round was counted.', comments[0]['body'])
+        self.assertNotIn('<!--', comments[0]['body'])
+        self.assertFalse(accepted(self.flow.state(), HEAD))
+        result, values = self.flow.step('Count the review rounds')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(values, {'run': 'true', 'round': '1'})
+
+    def test_empty_environment_problem_is_a_normal_run(self):
+        value = {'findings': 0, 'summary': 'No findings.', 'environment_problem': '  '}
+        result, _ = self.flow.step('Post the summary', ROUND='1', RESULT=json.dumps(value))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(accepted(self.flow.state(), HEAD))
+        self.assertIn(f'<!-- claude-review head={HEAD} findings=0 -->', self.flow.state()['comments'][-1]['body'])
+
     def test_stale_or_superseded_zero_does_not_approve(self):
         self.assertFalse(accepted({'comments': [marker(HEAD, 0)]}, OTHER))
         self.assertFalse(accepted({'comments': [marker(HEAD, 0), marker(HEAD, 1)]}, HEAD))

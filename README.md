@@ -121,7 +121,9 @@ Bot approval is the latest genuine summary from a successful shared-workflow run
 head with `findings=0`, with no unresolved feedback. A `COMMENTED` review can satisfy that contract;
 a successful check without the matching zero-findings summary cannot. Required human approvals, CI,
 smoke evidence and merge authorization remain separate. No Actions approval permission needs enabling.
-New commits invalidate earlier-head summaries. Report a failed or missing review, or remaining findings
+New commits invalidate earlier-head summaries. When the review reports a broken task or environment
+(`environment_problem`, for example an unreadable `pr-head/`), the run posts the problem with no marker
+and fails; it is not a round and never reads as `findings=0`. Report a failed or missing review, or remaining findings
 at the ten-round cap; do not bypass the cap or treat failure as acceptance.
 
 ## Local verification
