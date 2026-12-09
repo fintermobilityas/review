@@ -5,6 +5,7 @@ The reusable review workflows of fintermobilityas. One file for each kind of rev
 | File | What it does | Caller |
 |---|---|---|
 | `.github/workflows/claude-review.yml` | The Claude review of a pull request: ten rounds at most, one summary comment with a head/findings marker, inline comments for each finding | `.github/workflows/claude-review.yml` in each repository |
+| `.github/workflows/instruction-check.yml` | The instruction check of company ADR-0005: fails on a missing path, a stale products block, a retired shared sentence or a `CLAUDE.md` in the agent instruction files. No model | `.github/workflows/instruction-check.yml` in each repository |
 | | *another kind of review goes here as another file* | |
 
 ## Why this repository is public
@@ -37,6 +38,57 @@ jobs:
     # The called workflow reads ANTHROPIC_API_KEY, the organization secret.
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+## The instruction check
+
+`instruction-check.yml` reads the agent instruction files of a pull request: `AGENTS.md` at each level,
+skills (`SKILL.md` and the Markdown files beside it) and `.github/review-instructions.md`. It fails on:
+
+1. a relative path that does not exist. `scripts/instruction_check.py` says which text counts as a path.
+   A path under `.gitignore`, a path with `<`, `*` or `{`, and a path that starts with `../` or `~` are
+   not checked;
+2. a products block (`<!-- company-products:begin -->`) that differs from the block that
+   `scripts/products.py --check-block` of `fintermobilityas/company` writes. A repository without a
+   block, or not in `docs/products.json`, gets a notice instead: some repositories must never get one;
+3. a sentence of [`instruction-check/retired.txt`](instruction-check/retired.txt), the list of retired
+   shared sentences. Add a sentence there, with a comment that says why, when a shared rule changes;
+4. a tracked file named `CLAUDE.md`.
+
+It uses no model and no API key. It writes one annotation for each fault and a summary.
+
+| Secret | Required | What it does |
+| --- | --- | --- |
+| `COMPANY_READ_TOKEN` | no | A token that can read `fintermobilityas/company`. Without it, check 2 is skipped with a notice; the other checks still run. GitHub gives no secret to a pull request from a fork or from Dependabot, so check 2 is skipped there. |
+
+The caller runs on `pull_request`, because the check only reads the files:
+
+```yaml
+name: Instruction check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: fintermobilityas/review/.github/workflows/instruction-check.yml@<40-character commit SHA>
+    permissions:
+      contents: read
+    secrets:
+      COMPANY_READ_TOKEN: ${{ secrets.COMPANY_READ_TOKEN }}
+```
+
+The workflow runs `scripts/instruction_check.py` from the same commit of this repository as the workflow
+file. It reads that commit from `job.workflow_sha`. Where GitHub does not give it, it reads the `uses:` line
+of the caller file instead, so keep the caller at `.github/workflows/` with that one `uses:` line.
+
+To run the check on a checkout before a push:
+
+```sh
+python3 scripts/instruction_check.py --root ../<repo> --retired instruction-check/retired.txt --repo fintermobilityas/<repo>
 ```
 
 ## Changing a review
@@ -77,7 +129,8 @@ at the ten-round cap; do not bypass the cap or treat failure as acceptance.
 `python3 -m unittest discover -s tests -v` executes the workflow's own shell blocks with a file-backed
 GitHub double. It covers rounds 1–10, refusal of round 11, label removal, stale heads, author-spoofed or
 injected markers, conservative finding counts, API failures, bounded retry and failed/open-feedback gates.
-It needs Python 3, Bash and jq; it contacts no GitHub API.
+It needs Python 3, Bash, git and jq; it contacts no GitHub API. `tests/test_instruction_check.py` runs
+the instruction check on fixture repositories, one for each check of company ADR-0005 (C1 to C5).
 
 For an explicitly authorized live-model local check, run
 `python3 tests/run_real_reviews.py /tmp/review-flow-evidence` with an authenticated Claude CLI.

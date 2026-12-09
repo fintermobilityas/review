@@ -1,0 +1,19 @@
+# Retired shared sentences. The instruction check fails on an instruction file
+# that still holds one of them.
+#
+# Format: the comment lines (#) above an entry say why the sentence is retired;
+# the check prints that reason. An entry that starts with "re:" is a Python
+# regular expression. Any other entry is literal text: case, and the line breaks
+# and spaces between its words, do not matter.
+
+# fintermobilityas/company#60 (2026-10-31) removed this rule. A repository has
+# no CLAUDE.md: put its content in AGENTS.md (company ADR-0005, decision 2).
+Keep `CLAUDE.md` as the single import `@AGENTS.md`
+
+# The shared review allows ten rounds since fintermobilityas/company#246
+# (2026-12-05). Link "Self-review and PR review" of company AGENTS.md instead.
+up to five completed rounds
+
+# The shared review allows ten rounds since fintermobilityas/company#246
+# (2026-12-05). Link "Self-review and PR review" of company AGENTS.md instead.
+five-round cap
