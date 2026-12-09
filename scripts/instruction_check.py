@@ -15,12 +15,15 @@ that holds a ``SKILL.md`` or below it (a skill and its reference files).
 Checks
 ------
 1. Paths. A relative path that an instruction file names must exist.
-   A path is one of these, outside fenced code blocks:
+   A path is one of these, outside fenced code blocks. A fenced block starts
+   with three or more backticks or tildes and ends at a line of only the same
+   character, at least as many of them, and spaces.
 
    - the target of a Markdown link or image, ``[text](target)``, or of a link
-     definition, ``[id]: target``. The target is relative to the folder of the
-     file; a target that starts with ``/`` is relative to the repository root,
-     as on GitHub. ``#anchor`` and ``?query`` are removed first.
+     definition, ``[id]: target`` (not a footnote, ``[^id]: text``), outside
+     inline code spans. The target is relative to the folder of the file; a
+     target that starts with ``/`` is relative to the repository root, as on
+     GitHub. ``#anchor`` and ``?query`` are removed first.
    - a code span with no spaces, such as ``docs/adr/0001-x.md``, that holds a
      ``/`` and either ends in a known file extension or starts with a folder or
      file that exists in the repository root or in the folder of the file. A
@@ -28,18 +31,28 @@ Checks
      a path from the folder of the file or from the repository root, or when it
      is the end of the path of a tracked file or folder: the text often names
      a file from its project folder (``DnnEngine/DnnEngine.cpp`` for
-     ``src/nativesdk/DnnEngine/DnnEngine.cpp``).
+     ``src/nativesdk/DnnEngine/DnnEngine.cpp``). A span that starts with ``./``
+     must be a path from the folder of the file or from the root; the end of
+     another path does not count.
 
    A code span is not a path when it starts with ``/`` (an absolute path), or
    when its first part is a host name such as ``github.com``, the owner of the
-   repository or the name of another repository. No code span of a line is
-   checked when the line names another repository: ``OWNER/OTHER``, a sibling
-   checkout ``../other``, or, when ``--products-dir`` is given, the name of a
-   repository in ``docs/products.json`` of company that is not also a top-level
-   file or folder here. So "``docs/x.md`` of fintermobilityas/company" and
-   "In youpayv2, run ``tools/x.py``" are not checked. A bare file name without
-   a ``/`` in a code span is not checked: the text often names a file of another
-   repository or a file that must not exist (``CLAUDE.md``).
+   repository or the name of another repository. A code span is also not
+   checked when its sentence says that it belongs to another repository:
+   ``OWNER/OTHER`` or a link or path ``../other`` that leads out of the
+   repository from the folder of the file, anywhere in the sentence; or the
+   name of another repository after "in", "of" or "from", or before
+   "repository", "repo" or "checkout", before the span (after it too when the
+   name is in a code span or is followed by "repository"). So
+   "``docs/x.md`` of fintermobilityas/company" and "In youpayv2, run
+   ``tools/x.py``" are not checked, and "Before review, run ``scripts/x.sh``"
+   is. The names of the other repositories come from the checked repository
+   itself, so the result is the same with and without a token: the code spans
+   of its products block (``youpayv2``, ``fintermobilityas/company``), and the
+   ids of a tracked ``docs/products.json`` (company holds that map). A name
+   that is also a top-level file or folder here is not one. A bare file name
+   without a ``/`` in a code span is not checked: the text often names a file
+   of another repository or a file that must not exist (``CLAUDE.md``).
 
    No candidate is checked when it is a URL (it has a scheme, such as
    ``https:`` or ``mailto:``), when it is only an anchor, when it holds ``<``,
@@ -66,13 +79,15 @@ Checks
 
 Output: one GitHub annotation for each fault, a summary, and the summary in
 ``$GITHUB_STEP_SUMMARY`` when it is set. Exit 0 when each check passes, 1 when
-a check fails, 2 when the step cannot run (for example, no git repository).
+a check fails, 2 when the step cannot run (for example, no git repository or
+an instruction file that cannot be read).
 """
 
 import argparse
 from dataclasses import dataclass
 import json
 import os
+import posixpath
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -88,15 +103,22 @@ KNOWN_EXTENSIONS = frozenset("""
 """.split())
 HOSTS = frozenset({"github.com", "gitlab.com", "raw.githubusercontent.com", "ghcr.io", "docker.io"})
 PLACEHOLDER = re.compile(r"[<>*{}$]|\.\.\.")
-FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+# An opening fence: an info string after backticks holds no backtick. A closing
+# fence holds nothing but spaces after the fence characters.
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 INLINE_LINK = re.compile(r"\]\(\s*([^()\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
-LINK_DEFINITION = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(\S+)")
-CODE_SPAN = re.compile(r"(?<!`)`([^`\s]+)`(?!`)")
+# A footnote definition, [^1]: text, is not a link.
+LINK_DEFINITION = re.compile(r"^\s{0,3}\[(?!\^)[^\]]+\]:\s*(\S+)")
+BACKTICKS = re.compile(r"`+")
+SENTENCE_END = re.compile(r"[.;!?](?=\s|$)")
+NAME_TOKEN = re.compile(r"^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*$")
 PATH_TOKEN = re.compile(r"^[A-Za-z0-9._@+\-/]+$")
 LINE_SUFFIX = re.compile(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$")
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
-SIBLING_FOLDER = re.compile(r"(?<![\w./])\.\./[A-Za-z0-9_\-][A-Za-z0-9_.\-]*")
+PARENT_PATH = re.compile(r"(?<![\w./])((?:\.\./)+)([A-Za-z0-9_\-][A-Za-z0-9_.\-]*)")
 PRODUCTS_BEGIN = "<!-- company-products:begin"
+PRODUCTS_END = "<!-- company-products:end"
 # Exits of products.py --check-block that mean there is nothing to check.
 SKIP_EXITS = {3: "AGENTS.md has no products block.",
               4: "the repository is not in docs/products.json of fintermobilityas/company."}
@@ -137,23 +159,64 @@ def instruction_files(files):
 
 
 def read_text(root, name):
+    """The text of a tracked file. A file that cannot be read, such as a symlink
+    to a deleted file, stops the check: it must not pass unchecked."""
     try:
-        return (root / name).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
+        return (Path(root) / name).read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        raise RuntimeError(f"Cannot read the tracked file {name}: {error.strerror or error}") from error
 
 
 def outside_fences(text):
     """Yield (line number, line) for each line outside fenced code blocks."""
     fence = None
     for number, line in enumerate(text.splitlines(), 1):
-        match = FENCE.match(line)
-        if fence is None and match:
-            fence = match.group(1)[0] * 3
-        elif fence is not None and match and match.group(1).startswith(fence):
-            fence = None
-        elif fence is None:
-            yield number, line
+        if fence is None:
+            match = FENCE_OPEN.match(line)
+            if match:
+                fence = match.group(1)
+            else:
+                yield number, line
+        else:
+            match = FENCE_CLOSE.match(line)
+            if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+                fence = None
+
+
+def code_spans(line):
+    """Return (start, end, content) for each complete inline code span of a line.
+
+    A span opens with a run of backticks and closes at the next run of exactly
+    as many backticks; a run with no such end is literal text."""
+    spans, position = [], 0
+    while True:
+        opening = BACKTICKS.search(line, position)
+        if not opening:
+            return spans
+        ticks = opening.group(0)
+        closing = re.compile(rf"(?<!`){ticks}(?!`)").search(line, opening.end())
+        if not closing:
+            position = opening.end()
+            continue
+        content = line[opening.end():closing.start()]
+        if len(content) > 2 and content[0] == " " and content[-1] == " " and content.strip():
+            content = content[1:-1]
+        spans.append((opening.start(), closing.end(), content))
+        position = closing.end()
+
+
+def mask(line, spans):
+    """The line with each code span blanked out, at the same positions."""
+    for start, end, _ in spans:
+        line = line[:start] + " " * (end - start) + line[end:]
+    return line
+
+
+def sentence_of(masked, start, end):
+    """(start, end) of the sentence that holds line[start:end]."""
+    before = [found.end() for found in SENTENCE_END.finditer(masked, 0, start)]
+    after = SENTENCE_END.search(masked, end)
+    return (before[-1] if before else 0), (after.end() if after else len(masked))
 
 
 def link_targets(line):
@@ -173,20 +236,34 @@ class Context:
         self.files = files
         self._tails = None
         top = {name.split("/", 1)[0] for name in files}
-        siblings = sorted(n for n in sibling_names if n and n != self.name and n not in top)
-        self.sibling = (re.compile(r"(?<![\w.\-/])(?:" + "|".join(map(re.escape, siblings)) + r")(?![\w\-]|\.\w)",
-                                   re.IGNORECASE) if siblings else None)
+        siblings = sorted({n for n in sibling_names if n and n != self.name and n not in top})
         self.siblings = {n.lower() for n in siblings}
+        self.near_name = self.any_name = None
+        if siblings:
+            name = r"`?(?:" + "|".join(map(re.escape, siblings)) + r")`?(?![\w\-`]|\.\w)"
+            quoted = r"`(?:" + "|".join(map(re.escape, siblings)) + r")`"
+            start = r"(?<![\w.\-/`])"
+            # Before the code span: "in youpayv2", "of the `company`", "the operator repository".
+            self.near_name = re.compile(rf"{start}(?:(?:in|of|from)\s+(?:the\s+)?{name}"
+                                        rf"|(?:the\s+)?{name}\s+(?:repository|repo|checkout)\b)", re.IGNORECASE)
+            # Anywhere in the sentence: "of `company`", "in the company repository".
+            self.any_name = re.compile(rf"{start}(?:(?:in|of|from)\s+(?:the\s+)?{quoted}"
+                                       rf"|(?:the\s+)?{name}\s+(?:repository|repo|checkout)\b)", re.IGNORECASE)
         self.owner_repo = (re.compile(rf"(?<![\w.\-]){re.escape(self.owner)}/([A-Za-z0-9_.\-]+)")
                            if self.owner else None)
 
-    def names_other_repository(self, line):
-        """True when the line names another repository: OWNER/OTHER, ../OTHER or a sibling name."""
-        if SIBLING_FOLDER.search(line):
+    def other_repository(self, folder, sentence, before):
+        """True when a sentence says that its code spans belong to another
+        repository. `sentence` is the sentence without the code span, and
+        `before` is the part before the code span."""
+        for found in PARENT_PATH.finditer(sentence):
+            if posixpath.normpath(posixpath.join(str(folder), found.group(1) + found.group(2))).startswith(".."):
+                return True
+        if self.owner_repo and any(found.rstrip(".") != self.name for found in self.owner_repo.findall(sentence)):
             return True
-        if self.owner_repo and any(found.rstrip(".") != self.name for found in self.owner_repo.findall(line)):
+        if self.near_name and self.near_name.search(before):
             return True
-        return bool(self.sibling and self.sibling.search(line))
+        return bool(self.any_name and self.any_name.search(sentence))
 
     @property
     def tails(self):
@@ -219,7 +296,9 @@ def candidates(context, name, text):
     root = context.root
     folder = PurePosixPath(name).parent
     for number, line in outside_fences(text):
-        for target in link_targets(CODE_SPAN.sub("", line)):
+        spans = code_spans(line)
+        masked = mask(line, spans)
+        for target in link_targets(masked):
             target = unquote(target.split("#", 1)[0].split("?", 1)[0])
             if (not target or SCHEME.match(target) or target.startswith(("//", "..", "~"))
                     or PLACEHOLDER.search(target)):
@@ -227,11 +306,14 @@ def candidates(context, name, text):
             path = target.lstrip("/") if target.startswith("/") else str(folder / target)
             if path:
                 yield number, target, [path], False
-        if context.names_other_repository(line):
-            continue
-        for token in CODE_SPAN.findall(line):
+        for start, end, token in spans:
+            sentence_start, sentence_end = sentence_of(masked, start, end)
+            if context.other_repository(folder, line[sentence_start:start] + " " + line[end:sentence_end],
+                                        line[sentence_start:start]):
+                continue
             token = LINE_SUFFIX.sub("", token)
-            if token.startswith("./"):
+            explicit = token.startswith("./")
+            if explicit:
                 token = token[2:]
             if (not PATH_TOKEN.match(token) or "/" not in token or token.startswith(("/", "..", "~"))
                     or "//" in token or PLACEHOLDER.search(token)):
@@ -244,7 +326,7 @@ def candidates(context, name, text):
             known_start = os.path.lexists(root / first) or os.path.lexists(root / folder / first)
             if extension in KNOWN_EXTENSIONS or known_start:
                 paths = [token] if folder == PurePosixPath(".") else [str(folder / token), token]
-                yield number, token, paths, True
+                yield number, token, paths, not explicit
 
 
 def check_paths(context, names):
@@ -252,8 +334,6 @@ def check_paths(context, names):
     missing = []
     for name in names:
         text = read_text(root, name)
-        if text is None:
-            continue
         for number, shown, paths, tail in candidates(context, name, text):
             inside = [path for path in paths if context.inside(path)]
             if not inside or any(context.exists(path) for path in inside):
@@ -298,8 +378,6 @@ def check_retired(root, names, retired):
     faults = []
     for name in names:
         text = read_text(root, name)
-        if text is None:
-            continue
         for entry, pattern, reason in retired:
             for match in pattern.finditer(text):
                 line = text.count("\n", 0, match.start()) + 1
@@ -315,15 +393,30 @@ def check_claude_md(files):
             for name in files if PurePosixPath(name).name == "CLAUDE.md"]
 
 
-def sibling_names(products_dir):
-    """The names of the repositories in docs/products.json of company, when it is there."""
-    if products_dir is None:
-        return []
-    try:
-        data = json.loads((Path(products_dir) / "docs" / "products.json").read_text(encoding="utf-8"))
-        return [str(repo.get("id", "")).rsplit("/", 1)[-1] for repo in data.get("repos", [])]
-    except (OSError, ValueError, AttributeError):
-        return []
+def sibling_names(root, files, owner=None):
+    """The names of the other repositories, from the checked repository only: the
+    code spans of the products block of its root AGENTS.md, and the ids of its
+    tracked docs/products.json (company holds that map). No token is needed, so
+    a pull request from a fork or Dependabot gets the same result."""
+    names = set()
+    if "AGENTS.md" in files:
+        text = read_text(root, "AGENTS.md")
+        begin, end = text.find(PRODUCTS_BEGIN), text.find(PRODUCTS_END)
+        if 0 <= begin < end:
+            for line in text[begin:end].splitlines():
+                for *_, content in code_spans(line):
+                    parts = content.split("/")
+                    if len(parts) == 1 and NAME_TOKEN.match(content):
+                        names.add(content)
+                    elif len(parts) == 2 and owner and parts[0] == owner and NAME_TOKEN.match(parts[1]):
+                        names.add(parts[1])
+    if "docs/products.json" in files:
+        try:
+            data = json.loads(read_text(root, "docs/products.json"))
+            names.update(str(repo.get("id", "")).rsplit("/", 1)[-1] for repo in data.get("repos", []))
+        except (ValueError, AttributeError, TypeError):
+            pass
+    return sorted(names)
 
 
 def check_products(root, products_dir, repo):
@@ -341,7 +434,7 @@ def check_products(root, products_dir, repo):
         return [], None, details
     if result.returncode in SKIP_EXITS:
         return [], f"Products block not checked: {SKIP_EXITS[result.returncode]}", details
-    text = read_text(root, "AGENTS.md") or ""
+    text = read_text(root, "AGENTS.md")
     line = next((n for n, value in enumerate(text.splitlines(), 1) if PRODUCTS_BEGIN in value), 1)
     if result.returncode != 1:
         # Exit 1 means a stale block. Exit 2 (a usage error) or any other exit
@@ -368,7 +461,8 @@ def run(root, retired_path, products_dir=None, repo=None, out=sys.stdout):
     root = Path(root)
     files = tracked_files(root)
     names = instruction_files(files)
-    context = Context(root, files, repo, sibling_names(products_dir))
+    owner = repo.split("/", 1)[0] if repo and "/" in repo else None
+    context = Context(root, files, repo, sibling_names(root, files, owner))
     faults = check_paths(context, names)
     product_faults, notice, details = check_products(root, products_dir, repo)
     faults += product_faults

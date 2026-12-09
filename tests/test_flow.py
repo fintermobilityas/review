@@ -211,5 +211,24 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('Evidence is present.', (self.flow.directory / 'review-context/conversation.txt').read_text())
 
 
+class PromptTests(unittest.TestCase):
+    """The review sees no checkout of the shared rules, and the summary step fails
+    a run with `environment_problem`: the prompt must say both."""
+
+    def setUp(self):
+        self.prompt = ' '.join(SOURCE.split('prompt: |', 1)[1].split('- name:', 1)[0].split())
+
+    def test_copied_rule_needs_a_source_in_the_checkout(self):
+        self.assertNotIn('a new copy of a shared rule', self.prompt)
+        self.assertIn('repeats a shared rule which that `AGENTS.md` already links by its heading', self.prompt)
+        self.assertIn('do not report a suspected copy of any other rule', self.prompt)
+
+    def test_one_refused_inline_comment_is_a_finding_not_an_environment_problem(self):
+        self.assertNotIn('or the inline comment tool fails.', self.prompt)
+        self.assertIn('fails for every comment', self.prompt)
+        self.assertIn('A comment that the tool refuses for its position in the diff is not an environment problem: '
+                      'count the finding and list it in `summary` as not posted.', self.prompt)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

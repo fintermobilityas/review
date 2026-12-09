@@ -175,18 +175,101 @@ class InstructionCheckTests(unittest.TestCase):
         self.assertPasses()
 
     def test_line_that_names_a_sibling_repository_is_not_checked(self):
-        products = Path(self.temp.name) / 'company'
-        (products / 'docs').mkdir(parents=True)
-        (products / 'scripts').mkdir()
-        (products / 'scripts/products.py').write_text('print("ok")\n')
-        (products / 'docs/products.json').write_text(json.dumps(
-            {'repos': [{'id': 'fixture/youpayv2'}, {'id': 'fixture/docs'}, {'id': REPO}]}))
+        # The names come from the products block of the repository itself, so no
+        # token and no --products-dir is needed (a fork or Dependabot PR).
+        block = ('<!-- company-products:begin -->\n'
+                 '- Uses: `youpayv2` (prices); `docs` (overview); `fixture/review`.\n'
+                 '<!-- company-products:end -->\n')
+        self.repo.write('AGENTS.md', block + '- In youpayv2, run `tools/price-gate.py`.\n')
+        self.assertPasses()
+        self.repo.write('AGENTS.md', block + '- Run `tools/price-gate.py` in the `youpayv2` repository.\n')
+        self.assertPasses()
         self.repo.write('AGENTS.md', '- In youpayv2, run `tools/price-gate.py`.\n')
-        self.assertPasses(products_dir=products)
         self.assertFails('path')
         # A repository name that is also a folder here says nothing about the line.
-        self.repo.write('AGENTS.md', '- The docs are in `docs/missing.md`.\n')
-        self.assertFails('path', products_dir=products)
+        self.repo.write('AGENTS.md', block + '- The docs are in `docs/missing.md`.\n')
+        self.assertFails('path')
+
+    def test_sibling_names_come_from_a_tracked_products_map(self):
+        self.repo.write('docs/products.json', json.dumps({'repos': [{'id': 'fixture/youpayv2'}, {'id': REPO}]}))
+        self.repo.write('AGENTS.md', '- In youpayv2, run `tools/price-gate.py`.\n')
+        self.assertPasses()
+
+    def test_plain_word_that_is_a_repository_name_does_not_hide_the_line(self):
+        block = ('<!-- company-products:begin -->\n- Uses: `review`.\n<!-- company-products:end -->\n')
+        self.repo.write('AGENTS.md', block + '- Before review, run `scripts/gone.sh`.\n')
+        found = self.assertFails('path')
+        self.assertIn('The path `scripts/gone.sh` does not exist', found[0])
+        # Another sentence of the line that names the repository does not hide it either.
+        self.repo.write('AGENTS.md', block + '- In review, run `tools/x.py`. Then run `scripts/gone.sh`.\n')
+        found = self.assertFails('path')
+        self.assertEqual(len(found), 1, found)
+        self.assertIn('`scripts/gone.sh`', found[0])
+
+    def test_parent_path_inside_the_repository_does_not_hide_the_line(self):
+        self.repo.write('README.md', '# Readme\n')
+        self.repo.write('scripts/AGENTS.md', 'See [the readme](../README.md) and run `scripts/gone.sh`.\n')
+        found = self.assertFails('path')
+        self.assertIn('file=scripts/AGENTS.md,', found[0])
+        self.assertIn('`scripts/gone.sh`', found[0])
+        # From the root the same parent path leads to a sibling checkout.
+        self.repo.remove('scripts/AGENTS.md')
+        self.repo.write('AGENTS.md', 'See [the tools](../tools/README.md) and run `scripts/gone.sh`.\n')
+        self.assertPasses()
+
+    def test_footnote_is_not_a_link_definition(self):
+        self.repo.write('AGENTS.md', '# Product\n\nA rule.[^1]\n\n[^1]: The policy is in the handbook.\n')
+        self.assertPasses()
+        self.repo.write('AGENTS.md', '# Product\n\n[build]: docs/missing.md\n')
+        self.assertFails('path')
+
+    def test_short_fence_does_not_close_a_longer_one(self):
+        self.repo.write('AGENTS.md', '''\
+            # Product
+
+            ````markdown
+            ```sh
+            ./scripts/old-name.sh
+            ```
+            See [the guide](docs/not-a-real-file.md).
+            ````
+
+            ~~~
+            ~~~ not a close
+            [x](docs/also-missing.md)
+            ~~~
+            ''')
+        self.assertPasses()
+        self.repo.write('AGENTS.md', '````\nexample\n````\n\nSee [the guide](docs/not-a-real-file.md).\n')
+        self.assertFails('path')
+
+    def test_links_inside_code_spans_with_spaces_or_double_backticks_are_not_checked(self):
+        self.repo.write('AGENTS.md', '''\
+            # Product
+
+            - Write `example [link](docs/not-a-real-file.md)` in the page.
+            - Or ``a `tick` and [x](docs/other-missing.md)``.
+            ''')
+        self.assertPasses()
+
+    def test_explicit_dot_slash_path_does_not_match_the_end_of_another_path(self):
+        self.repo.write('examples/scripts/run.sh', 'echo\n')
+        self.repo.write('AGENTS.md', '- Run `./scripts/check.sh` and `./scripts/run.sh`.\n')
+        found = self.assertFails('path')
+        self.assertEqual(len(found), 1, found)
+        self.assertIn('The path `scripts/run.sh` does not exist', found[0])
+        # Without ./ the end of a tracked path is still accepted.
+        self.repo.write('AGENTS.md', '- Run `scripts/run.sh`.\n')
+        self.assertPasses()
+
+    def test_unreadable_instruction_file_is_an_environment_error(self):
+        os.symlink('gone.md', self.repo.root / 'docs/AGENTS.md')
+        self.repo.git('add', 'docs/AGENTS.md')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = instruction_check.main(['--root', str(self.repo.root), '--retired', str(RETIRED)])
+        self.assertEqual(code, 2, out.getvalue())
+        self.assertIn('::error title=Instruction check::Cannot read the tracked file docs/AGENTS.md', out.getvalue())
 
     # 0005 C3
     def test_c0005_c3_stale_products_block_fails(self):
@@ -293,7 +376,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('\non:\n  workflow_call:\n', text)
         self.assertIn('          repository: fintermobilityas/review\n'
                       '          ref: ${{ steps.self.outputs.ref }}\n', text)
-        self.assertIn('python3 -I .instruction-check/scripts/instruction_check.py', text)
+        self.assertIn('python3 -I checker/scripts/instruction_check.py', text)
+        self.assertIn('--root caller --retired checker/instruction-check/retired.txt', text)
+
+    def test_caller_and_check_are_sibling_checkouts(self):
+        # A caller that tracks a folder with the name of the check folder keeps
+        # its files: the check is never checked out inside the caller.
+        text = WORKFLOW.read_text()
+        paths = [line.strip().split(':', 1)[1].strip() for line in text.splitlines()
+                 if line.strip().startswith('path:')]
+        self.assertEqual(paths, ['caller', 'checker'])
+        self.assertNotIn('.instruction-check', text)
 
     def test_commit_of_the_workflow_comes_from_the_caller_file(self):
         lines = WORKFLOW.read_text().splitlines()
@@ -307,7 +400,7 @@ class WorkflowTests(unittest.TestCase):
         script = textwrap.dedent('\n'.join(body))
         sha = 'c' * 40
         with tempfile.TemporaryDirectory() as directory:
-            caller = Path(directory) / '.github/workflows/instruction-check.yml'
+            caller = Path(directory) / 'caller/.github/workflows/instruction-check.yml'
             caller.parent.mkdir(parents=True)
             caller.write_text(f'jobs:\n  check:\n    uses: fintermobilityas/review/.github/workflows/instruction-check.yml@{sha}\n')
             output = Path(directory) / 'output'
@@ -323,7 +416,17 @@ class WorkflowTests(unittest.TestCase):
                                         cwd=directory, env=env | {'JOB_CONTEXT': context}, text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(output.read_text(), f'ref={expected}\n')
-            caller.write_text('jobs: {}\n')
+            # A commented old pin above the active call is not the active value.
+            old = 'e' * 40
+            caller.write_text('jobs:\n  check:\n'
+                              f'    # uses: fintermobilityas/review/.github/workflows/instruction-check.yml@{old}\n'
+                              f'    uses: "fintermobilityas/review/.github/workflows/instruction-check.yml@{sha}" # v1\n')
+            output.write_text('')
+            result = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script],
+                                    cwd=directory, env=env | {'JOB_CONTEXT': '{}'}, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.read_text(), f'ref={sha}\n')
+            caller.write_text(f'jobs: {{}}\n# uses: fintermobilityas/review/.github/workflows/instruction-check.yml@{old}\n')
             result = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script],
                                     cwd=directory, env=env | {'JOB_CONTEXT': '{}'}, text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)

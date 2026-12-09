@@ -20,7 +20,8 @@ name: Instruction check
 #
 # The step runs only the script of this repository at the commit of this
 # workflow, and the products script of company main. It runs nothing from the
-# checked repository.
+# checked repository. The checked repository is in caller/ and the check in
+# checker/, side by side, so that neither checkout changes the files of the other.
 
 on:
   workflow_call:
@@ -45,6 +46,7 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v7
         with:
+          path: caller
           persist-credentials: false
 
       - name: Find the commit of this workflow
@@ -58,14 +60,16 @@ jobs:
           # workflow, github.workflow_sha is the commit of the caller, and
           # job.workflow_sha and job.workflow_repository name this file. Use
           # them when they name this repository. GitHub Enterprise Server does
-          # not have them, so else take the commit from the `uses:` line of the
-          # caller file, which the checkout holds.
+          # not have them, so else take the commit from the active `uses:` line
+          # of the caller file, which the checkout holds. A commented line, such
+          # as an old pin, is not active.
           ref=$(jq -r 'select(.workflow_repository == "fintermobilityas/review") | .workflow_sha // empty' <<< "$JOB_CONTEXT")
           if [ -z "$ref" ]; then
             caller=${CALLER_REF#"$CALLER_REPOSITORY/"}
             caller=${caller%%@*}
-            ref=$(grep -oE 'fintermobilityas/review/\.github/workflows/instruction-check\.yml@[A-Za-z0-9._/-]+' "$caller" \
-              | head -n 1 | cut -d@ -f2 || true)
+            ref=$(grep -E '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*.?fintermobilityas/review/\.github/workflows/instruction-check\.yml@' \
+                "caller/$caller" \
+              | head -n 1 | grep -oE 'instruction-check\.yml@[A-Za-z0-9._/-]+' | cut -d@ -f2 || true)
           fi
           if [ -z "$ref" ]; then
             echo "::error::Cannot find the commit of the instruction check in $CALLER_REF."
@@ -78,7 +82,7 @@ jobs:
         with:
           repository: fintermobilityas/review
           ref: ${{ steps.self.outputs.ref }}
-          path: .instruction-check
+          path: checker
           persist-credentials: false
           sparse-checkout: |
             scripts
@@ -107,8 +111,8 @@ jobs:
         env:
           PRODUCTS_DIR: ${{ steps.products.outputs.dir }}
         run: |
-          args=(--retired .instruction-check/instruction-check/retired.txt --repo "$GITHUB_REPOSITORY")
+          args=(--root caller --retired checker/instruction-check/retired.txt --repo "$GITHUB_REPOSITORY")
           if [ -n "$PRODUCTS_DIR" ]; then
             args+=(--products-dir "$PRODUCTS_DIR")
           fi
-          python3 -I .instruction-check/scripts/instruction_check.py "${args[@]}"
+          python3 -I checker/scripts/instruction_check.py "${args[@]}"
