@@ -26,7 +26,10 @@ name: Claude Review
 # login of a bot with `[bot]`; `allowed_bots` takes the name without it.
 #
 # A round is one summary comment with the head/findings marker. A run that
-# fails posts no summary and uses no round. One run at a time per pull request,
+# fails posts no summary and uses no round. When Claude reports that its task or
+# environment is broken (`environment_problem`), the summary step posts that
+# problem with no marker and fails, so a broken run is never read as
+# `findings=0` and uses no round. One run at a time per pull request,
 # so each run counts the rounds after the run before it posted its summary. The
 # caller holds that queue, because a called workflow cannot serialize its own
 # callers.
@@ -200,7 +203,7 @@ jobs:
             --model claude-opus-5-5
             --add-dir pr-head
             --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
-            --json-schema '{"type":"object","properties":{"findings":{"type":"integer","minimum":0},"summary":{"type":"string"}},"required":["findings","summary"]}'
+            --json-schema '{"type":"object","properties":{"findings":{"type":"integer","minimum":0},"summary":{"type":"string"},"environment_problem":{"type":"string"}},"required":["findings","summary"]}'
           prompt: |
             Review pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
             The head commit to review is ${{ github.event.pull_request.head.sha }}.
@@ -215,7 +218,9 @@ jobs:
               rule of `AGENTS.md`;
             - the records of the repository, in `docs/adr/` or `docs/records/`, each one
               that the change touches. A behaviour change edits its record in the same
-              pull request, and new code gets checks in that record, not new unit tests.
+              pull request. In a repository that uses records and checks, new code gets
+              checks in its record, not new unit tests; an existing project keeps its unit
+              tests unless its `AGENTS.md` says otherwise.
 
             The pull request head is checked out in `pr-head/`. Read the changed files there.
             `review-context/diff.patch` is the diff. `review-context/conversation.txt` is the
@@ -229,6 +234,18 @@ jobs:
             result it causes, or a missing item that `AGENTS.md` or a record requires. Verify
             each finding against the code before you post it. Do not report style, naming or
             formatting.
+
+            These are findings too:
+            - a change that makes a passage of `AGENTS.md`, a skill or
+              `.github/review-instructions.md` false, for example a renamed file or command
+              that the passage names. Post it on the changed line and name the file and line
+              of the passage;
+            - a passage that the pull request adds to a product `AGENTS.md` and that
+              repeats a shared rule which that `AGENTS.md` already links by its heading
+              in fintermobilityas/company. Name the heading; the passage keeps the link
+              instead. The shared rules are not in this checkout, so do not report a
+              suspected copy of any other rule. The instruction check reports the
+              retired shared sentences.
 
             Post each finding as one inline comment on the changed line with
             `mcp__github_inline_comment__create_inline_comment`, `confirmed: true` and
@@ -244,6 +261,14 @@ jobs:
             Return `findings`, the number of findings you identified, posted or not, and
             `summary`, a short Markdown list with one line per finding, or `No findings.`
             when there are none. Say in the summary which findings you could not post.
+
+            Also return `environment_problem` when the task or the environment is broken:
+            `pr-head/` or `review-context/` is missing or cannot be read, or the inline
+            comment tool is missing or fails for every comment, for example on its
+            authentication. Give one sentence that says what failed, and do not guess
+            the review. Leave it out when the review ran normally. A comment that the
+            tool refuses for its position in the diff is not an environment problem:
+            count the finding and list it in `summary` as not posted.
 
       - name: Decide whether the review runs once more
         id: retry
@@ -280,6 +305,23 @@ jobs:
           ROUND: ${{ steps.rounds.outputs.round }}
         run: |
           reported=$(jq -er '.findings | select(type == "number" and . >= 0 and floor == .)' <<< "$RESULT")
+          # A broken task or environment gets a visible summary with no marker, and
+          # the step fails: the run is not a round, and never reads as findings=0.
+          problem=$(jq -r '.environment_problem // "" | tostring | gsub("^\\s+|\\s+$"; "")' <<< "$RESULT")
+          if [ -n "$problem" ]; then
+            {
+              echo "## Claude review, round $ROUND of $MAX_ROUNDS: not completed"
+              echo
+              echo "The review reported a problem with its task or environment:"
+              echo
+              sed 's/<!--/\&lt;!--/g' <<< "$problem"
+              echo
+              echo "No round was counted. Fix the cause, then add the \`claude-review\` label to run the review again."
+            } > summary.md
+            gh api --method POST "repos/$REPO/issues/$PR/comments" -F body=@summary.md --silent
+            echo "::error::The review reported a problem with its task or environment: ${problem//$'\n'/ }"
+            exit 1
+          fi
           # The count Claude returns is its own claim. Count the comments that
           # this run posted on this head too, and keep the larger number.
           posted=$(gh api --paginate --slurp "repos/$REPO/pulls/$PR/comments" \
